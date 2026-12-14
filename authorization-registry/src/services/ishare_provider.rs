@@ -196,7 +196,7 @@ impl SatelliteProvider for ISHAREProvider {
 
         let party_info = self
             .ishare
-            .validate_party(now, eori, &token)
+            .validate_party(now, eori, &token, &[])
             .await
             .context(format!(
                 "error validating company '{}' is ishare party",
@@ -457,7 +457,7 @@ impl SatelliteProvider for ISHAREProvider {
 
         let party_info = self
             .ishare
-            .validate_party(now, &client_id.to_string(), &token)
+            .validate_party(now, &client_id.to_string(), &token, &[])
             .await
             .context(format!("error validating ishare party '{}'", &client_id))?;
 
