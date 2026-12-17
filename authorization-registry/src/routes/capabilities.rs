@@ -46,7 +46,7 @@ fn service(
     }
 }
 
-pub fn create_capabilities(api_url: &str, show_private: bool) -> Capabilities {
+pub fn create_capabilities(api_url: &str) -> Capabilities {
     let token_endpoint = format!("{}/connect/machine/token", api_url);
     let public_services = vec![
         service(
@@ -81,23 +81,20 @@ pub fn create_capabilities(api_url: &str, show_private: bool) -> Capabilities {
             Some(token_endpoint.clone()),
             "self-defined",
         ),
-    ];
-
-    let restricted_services = show_private.then(|| {
-        vec![service(
+        service(
             "request-delegation-evidence",
             "iSHARE delegation request",
             "issue iSHARE delegation evidence based on your delegation request",
             format!("{}/delegation", api_url),
-            Some(token_endpoint.clone()),
+            Some(token_endpoint),
             "framework-defined",
-        )]
-    });
+        ),
+    ];
 
     return Capabilities {
         capabilities_info: CapabilitiesInfo {
             public_services,
-            restricted_services,
+            restricted_services: None,
         },
     };
 }
@@ -153,14 +150,14 @@ async fn get_capabilities(
     Host(host): Host,
     State(app_state): State<AppState>,
 ) -> Result<Json<CapabilitiesResponse>, AppError> {
-    let (show_private, audience) = match extract_bearer_token(&header_map) {
-        Err(e) => return Err(e),
-        Ok(Some(raw_token)) => {
-            let token = app_state.server_token.decode_token(&raw_token)?;
-
-            (true, token.claims.role.get_company_id())
-        }
-        Ok(None) => (false, "public".to_owned()),
+    let audience = match extract_bearer_token(&header_map)? {
+        Some(raw_token) => app_state
+            .server_token
+            .decode_token(&raw_token)?
+            .claims
+            .role
+            .get_company_id(),
+        None => "public".to_owned(),
     };
 
     let scheme = match header_map.get("X-Forwarded-Proto") {
@@ -174,7 +171,7 @@ async fn get_capabilities(
     };
 
     let api_url = [scheme, host, app_state.config.deploy_route.clone()].join("");
-    let capabilities = create_capabilities(&api_url, show_private);
+    let capabilities = create_capabilities(&api_url);
 
     let capabilities_token = app_state
         .satellite_provider
@@ -199,8 +196,44 @@ mod test {
     use super::super::super::test_helpers::helpers::*;
 
     #[test]
+    fn public_services_advertise_delegation_evidence_once() {
+        let capabilities = super::create_capabilities("https://ar.example/api").capabilities_info;
+        let mut services = capabilities
+            .public_services
+            .iter()
+            .filter(|s| s.identifier == "request-delegation-evidence");
+        let delegation = services.next().expect("public delegation evidence service");
+        assert_eq!(delegation.endpoint_url, "https://ar.example/api/delegation");
+        assert_eq!(
+            delegation.token_endpoint.as_deref(),
+            Some("https://ar.example/api/connect/machine/token")
+        );
+        assert_eq!(delegation.service_type, "framework-defined");
+        assert!(services.next().is_none());
+        assert!(capabilities
+            .restricted_services
+            .iter()
+            .flatten()
+            .all(|s| s.identifier != delegation.identifier));
+    }
+
+    #[sqlx::test]
+    async fn discovering_delegation_does_not_grant_anonymous_access(
+        _pool_options: PgPoolOptions,
+        conn_option: PgConnectOptions,
+    ) -> sqlx::Result<()> {
+        let app = get_test_app(init_test_db(&conn_option).await);
+        let response = app
+            .oneshot(Request::post("/delegation").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[test]
     fn human_access_token_points_to_human_auth() {
-        let capabilities = super::create_capabilities("http://ar", false);
+        let capabilities = super::create_capabilities("http://ar");
 
         let human = capabilities
             .capabilities_info
