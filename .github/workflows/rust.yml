@@ -34,11 +34,13 @@ jobs:
           - 5432:5432
     steps:
     - uses: actions/checkout@v4
+    # Match the Docker build while SQLx 0.7.4 relies on never type fallback.
+    - uses: dtolnay/rust-toolchain@1.99.1
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --locked --verbose
       working-directory: authorization-registry
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --locked --verbose
       working-directory: authorization-registry
       env:
         DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres"
