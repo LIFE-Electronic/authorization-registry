@@ -3,7 +3,6 @@ use crate::routes::audit_log::get_audit_log_routes;
 use crate::services::idp_connector::IdpConnector;
 use crate::services::ishare_provider::{ISHAREProvider, SatelliteProvider};
 use crate::services::server_token::ServerToken;
-use ar_migration::{Migrator, MigratorTrait};
 
 use axum::async_trait;
 use axum::Extension;
@@ -214,7 +213,7 @@ async fn main() {
         .await
         .unwrap();
 
-    Migrator::up(&db, None).await.unwrap();
+    db::initialize(&db).await.unwrap();
     db::login_sessions::start_cleanup(db.get_postgres_connection_pool());
     apply_seeds(&db, &config).await;
 
