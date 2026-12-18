@@ -6,6 +6,8 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+ring = "0.17"
+base64 = "0.22"
 ishare = "0.13.0"
 ar_migration = { path = "migration" }
 ar_entity = { path = "entity" }
@@ -18,7 +20,7 @@ tracing = "0.1.40"
 tower = { version = "0.4.13", features = ["util"] }
 jsonwebtoken = "9.3.0"
 serde = { version = "1.0.203", features = ["derive"] }
-sea-orm = { version = "0.12.15", features = ["macros", "sqlx-postgres", "runtime-tokio-native-tls"] }
+sea-orm = { version = "0.12.15", features = ["macros", "sea-orm-internal", "sqlx-postgres", "runtime-tokio-native-tls"] }
 reqwest = { version = "0.12.4", features = ["json"] }
 clap = { version = "4.5.4", features = ["derive"] }
 serde_json = "1.0.117"

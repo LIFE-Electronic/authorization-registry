@@ -1,39 +1,47 @@
+import { beginLogin, cancelLogin } from "../pkce";
 import { baseAPIUrl } from "./fetch";
 
+let starting: Promise<never> | undefined;
+
 export function initLogin() {
-  async function run() {
-    try {
-      const baseUrl = `${window.location.protocol}//${window.location.hostname}${window.location.port ? `:${window.location.port}` : ""}`;
-      const redirectUrl = `${baseUrl}/callback?state=${`${window.location.pathname}${window.location.search}${window.location.hash}`}`;
-      const getParamsUrl = `${baseAPIUrl}/connect/human/auth_params?redirect_uri=${redirectUrl}`;
-      const params = await (await fetch(getParamsUrl)).json();
+  starting ??= startLogin().catch((error) => {
+    starting = undefined;
+    throw error;
+  });
+  return starting;
+}
 
-      const loginUrl = `${baseAPIUrl}/connect/human/auth`;
+async function startLogin(): Promise<never> {
+  const loginQuery = await beginLogin();
+  const getParamsUrl = `${baseAPIUrl}/connect/human/auth_params?${loginQuery}`;
+  const response = await fetch(getParamsUrl);
+  if (!response.ok) throw new Error("Cannot start login");
+  const params = await response.json();
 
-      const form = document.createElement("form");
-      form.setAttribute("method", "POST");
-      form.setAttribute("action", loginUrl);
+  const loginUrl = `${baseAPIUrl}/connect/human/auth`;
 
-      for (const [key, value] of Object.entries(params)) {
-        const hiddenField = document.createElement("input");
-        hiddenField.setAttribute("type", "hidden");
-        hiddenField.setAttribute("name", key);
-        hiddenField.setAttribute("value", value as string);
+  const form = document.createElement("form");
+  form.setAttribute("method", "POST");
+  form.setAttribute("action", loginUrl);
 
-        form.appendChild(hiddenField);
-      }
+  for (const [key, value] of Object.entries(params)) {
+    const hiddenField = document.createElement("input");
+    hiddenField.setAttribute("type", "hidden");
+    hiddenField.setAttribute("name", key);
+    hiddenField.setAttribute("value", value as string);
 
-      document.body.appendChild(form);
-
-      form.submit();
-    } catch (e) {
-      console.error(`error in run: ${e}`);
-    }
+    form.appendChild(hiddenField);
   }
-  return new Promise(run);
+
+  document.body.appendChild(form);
+
+  form.submit();
+  // Keep the protected route suspended while the browser navigates away.
+  return new Promise<never>(() => {});
 }
 
 export function initLogout() {
+  cancelLogin();
   const redirectUrl = encodeURIComponent(window.location.href);
   const logoutUrl = `${baseAPIUrl}/connect/human/logout?redirect_uri=${redirectUrl}`;
   window.location.href = logoutUrl;

@@ -117,6 +117,8 @@ pub struct Config {
     pub de_expiry_seconds: i64,
     #[serde(default = "default_deploy_route")]
     pub deploy_route: String,
+    #[serde(default)]
+    pub allowed_redirect_uris: Vec<String>,
     pub seed_folder: Option<String>,
     #[serde(default = "default_disable_cors_check")]
     pub disable_cors_check: bool,

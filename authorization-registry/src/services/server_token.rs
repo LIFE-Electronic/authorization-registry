@@ -103,6 +103,7 @@ pub mod server_token_test_helper {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct UserOption {
     pub user_id: String,
     pub realm_access_roles: Vec<String>,

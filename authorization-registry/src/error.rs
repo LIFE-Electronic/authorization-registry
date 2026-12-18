@@ -31,6 +31,8 @@ impl std::fmt::Debug for ExpectedError {
 
 #[derive(thiserror::Error, Debug)]
 pub enum AppError {
+    #[error("Invalid login redirect")]
+    InvalidLoginRedirect,
     #[error(transparent)]
     Expected(ExpectedError),
     #[error(transparent)]
@@ -87,6 +89,9 @@ impl IntoResponse for AppError {
                     metadata: error.metadata,
                 };
                 return (error.status_code, Json(response)).into_response();
+            }
+            AppError::InvalidLoginRedirect => {
+                (StatusCode::BAD_REQUEST, "Invalid login redirect").into_response()
             }
             AppError::Unexpected(error) => {
                 tracing::error!("{:?}", error);
