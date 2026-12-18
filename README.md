@@ -227,3 +227,11 @@ For questions and support:
 ## Security
 
 Please report security vulnerabilities responsibly by contacting the maintainers directly. Do not create public issues for security concerns.
+
+## Browser login redirects
+
+Set `allowed_redirect_uris` in the backend configuration to an array of exact frontend callback URLs, for example `["https://app.example/callback"]`. Use HTTPS except for local development on loopback. Missing or empty lists disable browser login. Use a random `state` and an S256 PKCE challenge. Keep the return path in the initiating tab. Query strings and fragments in `redirect_uri` are rejected. For local DMI CLI browser login, also register `http://127.0.0.1:15057/callback` only in the local environment.
+
+Deploy the updated UI and backend together. Point all replicas of this application at the same application-specific PostgreSQL database and use the same JWT signing secret and callback configuration. Pending logins expire after 10 minutes and single-use codes after 60 seconds. PostgreSQL enforces expiry on redemption and a background task removes expired rows every minute. Restart any login initiated before this upgrade.
+
+Clients send `redirect_uri`, `state`, `code_challenge` and `code_challenge_method=S256` to the human login endpoint. Verify the callback state, then POST JSON with `code`, `code_verifier` and the original `redirect_uri` to `/connect/human/exchange` under the API base URL. Keep the returned `access_token` in memory.

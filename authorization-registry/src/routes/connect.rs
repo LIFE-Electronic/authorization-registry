@@ -13,7 +13,8 @@ use axum::{
     Form, Router,
 };
 use axum_extra::extract::WithRejection;
-use reqwest::Url;
+mod login_redirect;
+mod pkce;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -24,7 +25,8 @@ pub fn get_connect_routes() -> Router<AppState> {
         .route("/human/auth_params", get(get_auth_params))
         .route("/human/auth", get(get_auth).post(post_auth))
         .route("/human/logout", get(get_logout))
-        .route("/human/auth/code", get(get_auth_callback));
+        .route("/human/auth/code", get(get_auth_callback))
+        .route("/human/exchange", axum::routing::post(exchange_login));
 
     return router;
 }
@@ -51,7 +53,9 @@ fn get_server_base_url(
 #[derive(Deserialize, Serialize)]
 struct AuthQuery {
     redirect_uri: String,
-    state: Option<String>,
+    state: String,
+    code_challenge: String,
+    code_challenge_method: String,
 }
 
 /// Initiate iSHARE H2M flow by redirecting to the iSHARE identity provider
@@ -61,7 +65,7 @@ struct AuthQuery {
     tag = "Authentication",
     params(
         ("redirect_uri" = String, Query, description = "URL to redirect back to after authentication"),
-        ("state" = Option<String>, Query, description = "Optional state parameter that will be returned in the callback")
+        ("state" = String, Query), ("code_challenge" = String, Query), ("code_challenge_method" = String, Query, description = "S256")
     ),
     responses(
         (
@@ -83,12 +87,15 @@ async fn get_auth(
     State(app_state): State<AppState>,
     Host(host): Host,
     headers: HeaderMap,
+    axum::Extension(db): axum::Extension<sea_orm::DatabaseConnection>,
     Query(query): Query<AuthQuery>,
 ) -> Result<Redirect, AppError> {
+    login_redirect::validate(&query.redirect_uri, &app_state.config.allowed_redirect_uris)
+        .ok_or(AppError::InvalidLoginRedirect)?;
     let server_base_url = get_server_base_url(headers, host, &app_state.config.deploy_route)?;
-    let state = serde_json::to_string(&query).map_err(|e| {
-        return AppError::Unexpected(anyhow::anyhow!("error serialising auth query: {}", e));
-    })?;
+    let state = pkce::begin(db.get_postgres_connection_pool(), query)
+        .await?
+        .ok_or(AppError::InvalidLoginRedirect)?;
 
     let redirect_url = app_state
         .satellite_provider
@@ -105,14 +112,17 @@ async fn get_auth_params(
     State(app_state): State<AppState>,
     Host(host): Host,
     headers: HeaderMap,
+    axum::Extension(db): axum::Extension<sea_orm::DatabaseConnection>,
     Query(query): Query<AuthQuery>,
 ) -> Result<Json<OAuthRequestForm>, AppError> {
     tracing::info!("handle post auth");
 
+    login_redirect::validate(&query.redirect_uri, &app_state.config.allowed_redirect_uris)
+        .ok_or(AppError::InvalidLoginRedirect)?;
     let server_base_url = get_server_base_url(headers, host, &app_state.config.deploy_route)?;
-    let state = serde_json::to_string(&query).map_err(|e| {
-        return AppError::Unexpected(anyhow::anyhow!("error serialising auth query: {}", e));
-    })?;
+    let state = pkce::begin(db.get_postgres_connection_pool(), query)
+        .await?
+        .ok_or(AppError::InvalidLoginRedirect)?;
 
     let oauth_form = app_state
         .satellite_provider
@@ -168,9 +178,9 @@ struct AuthCallbackQuery {
     responses(
         (
             status = 302,
-            description = "Redirects back to original redirect_uri with access token",
+            description = "Redirects back to original redirect_uri with a one-time code",
             headers(
-                ("Location" = String, description = "Original redirect_uri with token appended")
+                ("Location" = String, description = "Original redirect_uri with a one-time code appended")
             )
         ),
         (
@@ -189,13 +199,21 @@ struct AuthCallbackQuery {
  )]
 async fn get_auth_callback(
     State(state): State<AppState>,
-    State(server_token): State<Arc<ServerToken>>,
     Host(host): Host,
     headers: HeaderMap,
+    axum::Extension(db): axum::Extension<sea_orm::DatabaseConnection>,
     query: Query<AuthCallbackQuery>,
 ) -> Result<Redirect, AppError> {
     tracing::info!("Handle auth callback");
 
+    let auth_query = pkce::resume(db.get_postgres_connection_pool(), &query.state)
+        .await?
+        .ok_or(AppError::InvalidLoginRedirect)?;
+    let mut redirect_url = login_redirect::validate(
+        &auth_query.redirect_uri,
+        &state.config.allowed_redirect_uris,
+    )
+    .ok_or(AppError::InvalidLoginRedirect)?;
     let server_base_url = get_server_base_url(headers, host, &state.config.deploy_route)?;
 
     let (company_id, user_option) = state
@@ -207,35 +225,18 @@ async fn get_auth_callback(
             err
         })?;
 
-    let action_token = server_token
-        .create_token(company_id, Some(user_option))
-        .map_err(|err| {
-            tracing::error!("error creating access token");
-            err
-        })?;
-
-    let auth_query = serde_json::from_str::<AuthQuery>(&query.state).unwrap();
-    let mut redirect_url = Url::parse(&auth_query.redirect_uri).unwrap();
-    let mut query: Vec<(std::borrow::Cow<str>, std::borrow::Cow<str>)> =
-        redirect_url.query_pairs().collect();
-
-    query.push((
-        std::borrow::Cow::Borrowed("token"),
-        std::borrow::Cow::Borrowed(&action_token),
-    ));
-
-    if let Some(state) = &auth_query.state {
-        query.push((
-            std::borrow::Cow::Borrowed("state"),
-            std::borrow::Cow::Borrowed(state),
-        ));
-    }
-
-    let query_strings: Vec<String> = query.iter().map(|c| format!("{}={}", c.0, c.1)).collect();
-    let query_string = query_strings.join("&");
-    redirect_url.set_query(Some(&query_string));
-
-    return Ok(Redirect::to(redirect_url.as_str()));
+    let client_state = auth_query.state.clone();
+    let code = pkce::issue(
+        db.get_postgres_connection_pool(),
+        auth_query,
+        &(company_id, user_option),
+    )
+    .await?;
+    redirect_url
+        .query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &client_state);
+    Ok(Redirect::to(redirect_url.as_str()))
 }
 
 #[derive(Serialize, Debug, ToSchema)]
@@ -310,4 +311,60 @@ async fn get_machine_token(
         expires_in: state.server_token.jwt_expiry_seconds,
         token_type: "Bearer".to_owned(),
     }))
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+pub struct CodeExchange {
+    code: String,
+    code_verifier: String,
+    redirect_uri: String,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct LoginToken {
+    access_token: String,
+    token_type: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/connect/human/exchange",
+    request_body = inline(CodeExchange),
+    responses(
+        (status = 200, description = "Redeemed single-use login code", body = inline(LoginToken)),
+        (status = 400, description = "Invalid or expired code, callback or verifier")
+    )
+)]
+async fn exchange_login(
+    State(server_token): State<Arc<ServerToken>>,
+    axum::Extension(db): axum::Extension<sea_orm::DatabaseConnection>,
+    axum::Json(request): axum::Json<CodeExchange>,
+) -> Result<axum::response::Response, AppError> {
+    use axum::response::IntoResponse;
+    let headers = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    let Some(identity) = pkce::redeem::<(String, crate::services::server_token::UserOption)>(
+        db.get_postgres_connection_pool(),
+        &request.code,
+        &request.code_verifier,
+        &request.redirect_uri,
+    )
+    .await?
+    else {
+        return Ok((
+            axum::http::StatusCode::BAD_REQUEST,
+            headers,
+            "invalid_grant",
+        )
+            .into_response());
+    };
+    let (company_id, user) = identity;
+    let access_token = server_token.create_token(company_id, Some(user))?;
+    Ok((
+        headers,
+        axum::Json(LoginToken {
+            access_token,
+            token_type: "Bearer".into(),
+        }),
+    )
+        .into_response())
 }

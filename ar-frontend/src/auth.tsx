@@ -24,7 +24,7 @@ export function getTokenContent(token: string): Token {
   const decoded = jose.decodeJwt(token);
   const result = tokenSchema.safeParse(decoded);
   if (result.success === false) {
-    console.debug(`unable to parse token ${token}`);
+    console.debug("Unable to parse login token");
     throw new Error("Something unexpected went wrong");
   }
 

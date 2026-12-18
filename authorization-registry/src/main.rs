@@ -82,6 +82,7 @@ Admin routes provide additional capabilities for managing policies across all pa
         routes::connect::get_machine_token,
         routes::connect::get_auth,
         routes::connect::get_auth_callback,
+        routes::connect::exchange_login,
         routes::policy_set::get_all_policy_sets,
         routes::policy_set::get_policy_set,
         routes::policy_set::insert_policy_set,
@@ -135,6 +136,7 @@ impl TimeProvider for RealTimeProvider {
 #[derive(Debug)]
 pub struct AppConfig {
     pub deploy_route: String,
+    pub allowed_redirect_uris: Vec<String>,
     pub client_eori: String,
     pub validate_m2m_certificate: bool,
     pub delegation_allows_service_providers: bool,
@@ -213,6 +215,7 @@ async fn main() {
         .unwrap();
 
     Migrator::up(&db, None).await.unwrap();
+    db::login_sessions::start_cleanup(db.get_postgres_connection_pool());
     apply_seeds(&db, &config).await;
 
     let server_token = ServerToken::new(config.jwt_secret, config.jwt_expiry_seconds);
@@ -239,6 +242,7 @@ async fn main() {
         de_expiry_seconds: config.de_expiry_seconds,
         config: Arc::new(AppConfig {
             deploy_route: config.deploy_route.clone(),
+            allowed_redirect_uris: config.allowed_redirect_uris.clone(),
             client_eori: config.client_eori.clone(),
             validate_m2m_certificate: config.validate_m2m_certificate,
             delegation_allows_service_providers: config.delegation_allows_service_providers,
