@@ -78,7 +78,7 @@ impl IdpConnector {
         // once of: urn:http://eidas.europa.eu/LoA/NotNotified/low, urn:http://eidas.europa.eu/LoA/NotNotified/substantial or urn:http://eidas.europa.eu/LoA/NotNotified/high,
         //let acr_values = "";
         //let acr_values = "urn:http://eidas.europa.eu/LoA/NotNotified/substantial";
-        let acr_values = "urn:http://eidas.europa.eu/LoA/NotNotified/low";
+        let acr_values = "urn:http://eidas.europa.eu/LoA/NotNotified/substantial";
         let language = "nl";
 
         return AuthRequestClaims {
@@ -183,5 +183,29 @@ mod tests {
                 .map(|(_, value)| value.into_owned()),
             Some("client".to_owned())
         );
+    }
+
+    #[test]
+    fn human_login_requests_substantial_authentication() {
+        let connector = IdpConnector::new(
+            "https://idp.example/realms/dmi".into(),
+            "client".into(),
+            "idp".into(),
+        );
+        let claims = serde_json::to_value(
+            connector.get_auth_request_claims("https://service.example/api", "login-state"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            claims["acr_values"],
+            "urn:http://eidas.europa.eu/LoA/NotNotified/substantial"
+        );
+        assert_eq!(
+            claims["redirect_uri"],
+            "https://service.example/api/connect/human/auth/code"
+        );
+        assert_eq!(claims["state"], "login-state");
+        assert_eq!(claims["response_type"], "code");
     }
 }
